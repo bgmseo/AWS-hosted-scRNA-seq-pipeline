@@ -15,9 +15,9 @@ I built this toolkit to move away from scattered local notebooks and have a repr
 This project uses:
 
 -  Cloud & Linux : provisioning and connecting to an AWS EC2 analysis server, managing storage, SSH keys, and long-running jobs.
--  Python data stack : `numpy`, `pandas`, `scipy` for matrix/table handling; `matplotlib`, `seaborn` for UMAPs, heatmaps, and dot plots.
--  Single-cell ecosystem : `scanpy`, `anndata` for QC, normalization, clustering, and embeddings; `scvelo` (or similar) for RNA velocity and trajectory inference.
--  Network analysis : conditional mutual information–based backbone extraction and core gene-regulatory network construction with standard graph tools.
+-  Python data stack : `numpy`, `pandas`, `scipy` for matrix/table handling; `matplotlib` for UMAPs, heatmaps, and dot plots.
+-  Single-cell ecosystem : `scanpy`, `anndata` for QC, normalization, clustering, and embeddings; diffusion pseudotime for ordering cells.
+-  Network analysis : conditional mutual information between genes and extraction of the core network with standard graph tools.
 -  Pipeline design : small, composable scripts (`00_*` → `05_*`), handing off state via `.h5ad` files and organizing all outputs under `data/`.
 
 ---
@@ -45,8 +45,17 @@ They:
 - Carry that object through:
   - quality control
   - normalization and clustering
-  - trajectory / velocity analysis
-  - gene-regulatory network (GRN) backbone inference
+  - pseudotime
+  - gene network backbone
+
+---
+
+## Run It
+
+```bash
+pip install -r requirements.txt
+python scripts/04_full_analysis.py   # runs every step in order, stops at the first failure
+```
 
 ---
 
@@ -59,43 +68,49 @@ They:
   Load `counts.h5ad` and print basic AnnData summaries for quick inspection.
 
 - `scripts/02_qc_integration.py`  
-  Apply QC filters (genes per cell, mitochondrial percentage), normalize data, select highly variable genes, and save `data/qc_normalized.h5ad`.
+  Apply QC limits (genes per cell, mitochondrial percentage), normalize, select highly variable genes, and save `data/qc_normalized.h5ad`. Limits are set per dataset in `QC_LIMITS`; a dataset without an entry stops the run. `data/qc_limits.png` shows where the limits fall.
 
 - `scripts/03_clustering.py`  
-  Run PCA / UMAP / t-SNE and Louvain clustering, then write `data/umap_clusters.h5ad` with embeddings and cluster labels.
+  Run PCA / UMAP / t-SNE and Leiden clustering, then write `data/umap_clusters.h5ad`.
 
 - `scripts/03-1_visualization.py`  
-  Generate a UMAP PNG colored by Louvain clusters from `umap_clusters.h5ad`.
+  Save UMAP and t-SNE plots colored by cluster.
 
-- `scripts/03-2_clustering_trajectory.py`  
-  Recluster data and infer RNA velocity / pseudotime; export UMAP and velocity stream plots plus `data/analysis_step2.h5ad`.
-
-- `scripts/04_full_analysis.py`  
-  End-to-end pipeline combining clustering, velocity, conditional mutual-information–based GRN backbone inference, and core network extraction; saves plots, CSVs, and `data/analysis_full.h5ad`.
+- `scripts/03-2_pseudotime.py`  
+  Order cells by diffusion pseudotime, starting from a labeled stem cell. Uses one sample (`Ileum-2`). Writes `data/pseudotime.h5ad` and a plot.
 
 - `scripts/04-2_network_analysis.py`  
-  Focused GRN backbone calculation on a reduced gene set and thresholded core network extraction.
+  Conditional mutual information between the most variable genes, then the largest connected part of the thresholded network.
 
 - `scripts/05_marker_visualization.py`  
-  Create dot plot and heatmap PNGs for canonical marker genes across Louvain clusters.
+  Dot plot and heatmap for canonical marker genes across clusters.
+
+- `scripts/04_full_analysis.py`  
+  Runs all of the steps above except `01`.
 
 ---
 
 ## Warnings & Practical Notes
 
--  Resource usage   
-  Full GSE125970 runs are memory-intensive. Use an EC2 instance with enough RAM and disk, and avoid running multiple heavy scripts in parallel.
+- No RNA velocity   
+  Velocity needs separate spliced and unspliced counts. GSE125970 only provides total UMI counts, so this pipeline uses diffusion pseudotime. The direction comes from the chosen root cell, not from the data.
 
--  Runtime   
-  Velocity and GRN backbone steps are CPU-bound and can take hours on modest instances.
+- The network has no direction   
+  Conditional mutual information is symmetric. An edge means that two genes change together, not that one controls the other.
 
--  Environment drift   
-  The pipeline depends on specific versions of `scanpy`, `anndata`, and related libraries. Pin versions in a `conda` or `pip` environment file for consistent results.
+- Samples are not integrated   
+  Ileum, colon, and rectum samples are clustered together without batch correction, so cells also group by sample. Pseudotime and the network use one sample only.
+
+- Resource usage   
+  The network step needs a full distance matrix between cells, so it uses at most 1,000 random cells and the 50 most variable genes by default. Raising either makes it much slower.
+
+- Environment   
+  `requirements.txt` lists the versions this was last run with.
 
 ---
 
 ## Challenges & Lessons Learned
 
 - Handling large sparse count matrices on a remote server forced more careful control of in-memory copies, intermediate files, and logging.
-- Making RNA velocity and GRN steps stable on AWS (timeouts, occasional OOM errors) led to tighter script boundaries and more defensive checks.
+- Making the network step stable on AWS (timeouts, occasional OOM errors) led to tighter script boundaries and more defensive checks.
 - Turning a one-off analysis into a reproducible, EC2-hosted pipeline was good practice for production-adjacent analysis work in data/ML and computational biology settings.

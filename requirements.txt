@@ -1,0 +1,12 @@
+scanpy==1.12.1
+anndata==0.12.16
+numpy==2.4.6
+pandas==2.3.3
+scipy==1.17.1
+matplotlib==3.10.9
+igraph==1.0.0
+networkx==3.6.1
+joblib==1.5.3
+scikit-learn==1.9.0
+umap-learn==0.5.12
+knncmi @ git+https://github.com/omesner/knncmi@1dfb44b6256372ded3b889f8a39bc592a7fd14a5
