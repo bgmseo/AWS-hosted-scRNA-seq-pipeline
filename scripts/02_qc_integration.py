@@ -14,7 +14,7 @@ import matplotlib.pyplot as plt
 import scanpy as sc
 
 QC_LIMITS = {
-    'GSE125970': {'min_genes': 200, 'max_genes': 4500, 'max_pct_mt': 15},
+    'GSE125970': {'min_genes': 200, 'max_genes': 4500, 'max_pct_mt': 25},
 }
 
 
