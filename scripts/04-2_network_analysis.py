@@ -1,99 +1,76 @@
-# File: scripts/05_network_analysis.py
-import warnings
-# Suppress all UserWarning (e.g., pkg_resources deprecation from louvain)
-warnings.filterwarnings("ignore", category=UserWarning)
+"""
+Gene network backbone from conditional mutual information (CMI), and its core
 
+CMI measures how much two genes change together among cells at a similar pseudotime.
+It has no direction, so the edges are undirected and say nothing about which gene
+controls which.
+
+knncmi stores an n x n distance matrix per column, so cells are subsampled and only
+three columns (gene, gene, window) are passed for each pair.
+"""
 import os
-from anndata import read_h5ad
-import pandas as pd
-import numpy as np
+
 import networkx as nx
-from knncmi.knncmi import cmi as conditional_mi
-from scipy.sparse import lil_matrix
+import numpy as np
+import pandas as pd
+import scanpy as sc
 from joblib import Parallel, delayed
+from knncmi.knncmi import cmi as conditional_mi
 
-# 4) GRN backbone: Conditional MI + save
-def infer_grn_backbone(
-    adata,
-    cmi_csv: str,
-    k: int = 3,  # Reduced k
-    n_windows: int = 5  # Reduced number of windows
-):
-    # Validate input data
-    if 'velocity_pseudotime' not in adata.obs:
-        raise ValueError("[ERROR] 'velocity_pseudotime' not found in adata.obs")
-    if adata.X is None or adata.X.shape[0] == 0:
-        raise ValueError("[ERROR] Expression matrix (adata.X) is empty or invalid")
 
-    # Subset genes (e.g., top 500 by variance)
-    top_genes = adata.var_names[np.argsort(np.var(adata.X, axis=0))[-50:]]
-    adata = adata[:, top_genes]
+def prepare_expression(adata, n_genes: int, n_cells: int, n_windows: int, seed: int = 0):
+    """Dense cells x genes table of the most variable genes, plus a pseudotime window column."""
+    adata = adata[np.isfinite(adata.obs['dpt_pseudotime'])]
+    variance = adata.to_df().var()
+    top = variance.nlargest(n_genes).index
+    if adata.n_obs > n_cells:
+        pick = np.random.default_rng(seed).choice(adata.n_obs, n_cells, replace=False)
+        adata = adata[np.sort(pick)]
+    expr = adata[:, top].to_df().astype('float64')
+    # equal-sized windows, so that every window has enough cells
+    window = pd.qcut(adata.obs['dpt_pseudotime'], n_windows, labels=False)
+    # text, so knncmi treats the window as a category and not as a distance
+    expr['pt_window'] = window.astype(int).map('w{}'.format).to_numpy()
+    return expr
 
-    pt = adata.obs['velocity_pseudotime']
-    windows = pd.cut(pt, bins=n_windows, labels=False)
-    expr_df = pd.DataFrame(
-        adata.X.toarray() if hasattr(adata.X, 'toarray') else adata.X,
-        index=adata.obs_names,
-        columns=adata.var_names
+
+def infer_grn_backbone(expr: pd.DataFrame, k: int = 5, n_jobs: int = 2) -> pd.DataFrame:
+    """Symmetric CMI matrix. The diagonal (a gene with itself) is left at 0."""
+    genes = [c for c in expr.columns if c != 'pt_window']
+    pairs = [(i, j) for i in range(len(genes)) for j in range(i + 1, len(genes))]
+    values = Parallel(n_jobs=n_jobs)(
+        delayed(conditional_mi)([genes[i]], [genes[j]], ['pt_window'], k, expr[[genes[i], genes[j], 'pt_window']])
+        for i, j in pairs
     )
-    expr_df['pt_window'] = windows.values
-    genes = list(adata.var_names)
-    ng = len(genes)
+    cmi = np.zeros((len(genes), len(genes)))
+    for (i, j), v in zip(pairs, values):
+        cmi[i, j] = cmi[j, i] = v
+    return pd.DataFrame(cmi, index=genes, columns=genes)
 
-    # Use a sparse matrix to reduce memory usage
-    cmi_mat = lil_matrix((ng, ng))
 
-    # Parallelize the computation of CMI
-    def compute_cmi_row(i, gi, genes, expr_df, k):
-        row = np.zeros(len(genes))
-        for j, gj in enumerate(genes):
-            row[j] = conditional_mi([gi], [gj], ['pt_window'], k, expr_df)
-        return i, row
+def extract_core_network(cmi: pd.DataFrame, threshold: float) -> nx.Graph:
+    """Largest connected part of the network, keeping edges with CMI above the threshold."""
+    graph = nx.Graph()
+    for i, a in enumerate(cmi.index):
+        for b in cmi.columns[i + 1:]:
+            if cmi.at[a, b] > threshold:
+                graph.add_edge(a, b, cmi=cmi.at[a, b])
+    if graph.number_of_edges() == 0:
+        raise ValueError(f'No edges have CMI above {threshold}')
+    return graph.subgraph(max(nx.connected_components(graph), key=len)).copy()
 
-    results = Parallel(n_jobs=2)(  # Reduced parallel jobs
-        delayed(compute_cmi_row)(i, gi, genes, expr_df, k) for i, gi in enumerate(genes)
-    )
 
-    for i, row in results:
-        cmi_mat[i, :] = row
+def main(base: str, n_genes: int = 50, n_cells: int = 1000, n_windows: int = 5, threshold: float = 0.2):
+    adata = sc.read_h5ad(os.path.join(base, 'pseudotime.h5ad'))
+    expr = prepare_expression(adata, n_genes, n_cells, n_windows)
+    print(f'[INFO] CMI on {expr.shape[0]} cells, {expr.shape[1] - 1} genes')
+    cmi = infer_grn_backbone(expr)
+    cmi.to_csv(os.path.join(base, 'cmi_backbone.csv'))
+    core = extract_core_network(cmi, threshold)
+    nx.to_pandas_edgelist(core).to_csv(os.path.join(base, 'core_network_edges.csv'), index=False)
+    pd.DataFrame(sorted(core), columns=['gene']).to_csv(os.path.join(base, 'core_network.csv'), index=False)
+    print(f'[INFO] Core network: {core.number_of_nodes()} genes, {core.number_of_edges()} edges (CMI > {threshold})')
 
-    # Save the CMI matrix
-    cmi_df = pd.DataFrame(cmi_mat.toarray(), index=genes, columns=genes)
-    cmi_df.to_csv(cmi_csv)
-    print(f"[INFO] CMI saved to {cmi_csv}")
-    return cmi_df
-
-# 5) Core network: SCC extraction + save
-def extract_core_network(
-    cmi_df: pd.DataFrame,
-    core_csv: str,
-    threshold: float = 0.2  # Increased threshold
-):
-    # Create a directed graph based on the threshold
-    G = nx.DiGraph(
-        ((i, j) for i in cmi_df.index for j in cmi_df.columns if cmi_df.at[i, j] > threshold)
-    )
-
-    # Check if the graph is empty
-    if len(G) == 0:
-        raise ValueError("[ERROR] No edges in the graph meet the threshold condition")
-
-    # Extract the largest strongly connected component
-    core = max(nx.strongly_connected_components(G), key=len)
-    pd.DataFrame(sorted(core), columns=['gene']).to_csv(core_csv, index=False)
-    print(f"[INFO] Core network saved to {core_csv}")
-    return core
 
 if __name__ == '__main__':
-    BASE         = os.path.join(os.path.dirname(__file__), '..', 'data')
-    INTERMEDIATE = os.path.join(BASE, 'analysis_step2.h5ad')
-    CMI_CSV      = os.path.join(BASE, 'cmi_backbone.csv')
-    CORE_CSV     = os.path.join(BASE, 'core_network.csv')
-
-    # Validate output directory permissions
-    if not os.access(BASE, os.W_OK):
-        raise PermissionError(f"[ERROR] Cannot write to directory: {BASE}")
-
-    adata = read_h5ad(INTERMEDIATE)
-    cmi_df = infer_grn_backbone(adata, CMI_CSV)
-    core = extract_core_network(cmi_df, CORE_CSV)
+    main(os.path.join(os.path.dirname(__file__), '..', 'data'))

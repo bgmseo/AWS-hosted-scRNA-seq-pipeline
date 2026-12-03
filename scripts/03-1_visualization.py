@@ -1,26 +1,25 @@
 """
-Generate and save UMAP visualization colored by cluster labels
-
-This script reads clustered single-cell data from an h5ad file,
-plots UMAP coordinates, and saves the figure as a PNG file.
-It assumes the data has been clustered using the Louvain method.
+Save UMAP and t-SNE plots colored by Leiden cluster
 """
-import scanpy as sc
 import os
 
-def visualize_umap(input_h5ad: str, output_png: str):
-    # Load clustered data
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+import scanpy as sc
+
+
+def visualize(input_h5ad: str, output_dir: str):
     adata = sc.read_h5ad(input_h5ad)
-    print(f"[INFO] Loaded AnnData with {adata.n_obs} cells for visualization")
-    # Ensure figure directory
-    figdir = os.path.dirname(output_png)
-    sc.settings.figdir = figdir
-    # Plot UMAP, color by louvain clusters
-    sc.pl.umap(adata, color='louvain', save=os.path.basename(output_png))
-    print(f"[INFO] Saved UMAP plot to {output_png}")
+    print(f'[INFO] Loaded AnnData with {adata.n_obs} cells for visualization')
+    for name, plot in (('umap', sc.pl.umap), ('tsne', sc.pl.tsne)):
+        path = os.path.join(output_dir, f'{name}_clusters.png')
+        fig = plot(adata, color='leiden', return_fig=True)
+        fig.savefig(path, dpi=150, bbox_inches='tight')
+        plt.close(fig)
+        print(f'[INFO] Saved plot to {path}')
+
 
 if __name__ == '__main__':
     BASE = os.path.join(os.path.dirname(__file__), '..', 'data')
-    IN_FILE = os.path.join(BASE, 'umap_clusters.h5ad')
-    OUT_PNG = os.path.join(BASE, 'umap_clusters.png')
-    visualize_umap(IN_FILE, OUT_PNG)
+    visualize(os.path.join(BASE, 'umap_clusters.h5ad'), BASE)

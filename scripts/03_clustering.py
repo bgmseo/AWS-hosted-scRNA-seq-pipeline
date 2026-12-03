@@ -1,45 +1,26 @@
-## File: scripts/03_clustering.py
-'''
-Perform PCA, UMAP, and Louvain clustering on QC-normalized data
-'''
-import community as louvain
-import scanpy as sc
+"""
+PCA, UMAP, t-SNE and Leiden clustering on QC-normalized data
+"""
 import os
 
-def cluster_data(input_h5ad: str, output_h5ad: str):
+import scanpy as sc
+
+
+def cluster_data(input_h5ad: str, output_h5ad: str, n_comps: int = 10, resolution: float = 0.5):
     adata = sc.read_h5ad(input_h5ad)
-    print(f"[INFO] Starting clustering for {adata.n_obs} cells, {adata.n_vars} genes")
-    # PCA (sparse data 미리 차원 축소)
-    sc.pp.pca(adata, n_comps=10)
-    # Build neighborhood graph
-    sc.pp.neighbors(adata, n_pcs=10)
-    # UMAP embedding
-    sc.tl.umap(adata)
-    # 4) t-SNE (만약 t-SNE를 사용하고 싶다면)
-    sc.tl.tsne(adata, n_pcs=10)              # t-SNE embedding 계산
-    sc.pl.tsne(adata, color='louvain',        # Louvain 클러스터별 색상 표시
-               save='_tsne_clusters.png')    # 파일명 suffix로 저장
-    
-    # Louvain clustering
-    # higher resolution(1.0,1.5) = more clusters; lower resolution (0.2)= fewer clusters
-    sc.tl.louvain(adata, resolution=0.5)
-    print("[INFO] Clustering done (UMAP + Louvain)")
-    # Save UMAP + clusters
-    sc.pl.umap(adata, color='louvain', show=False)
-    plt.savefig(umap_png)
-    print(f"[INFO] UMAP clusters saved to {umap_png}")
-    # Save the result
+    print(f'[INFO] Starting clustering for {adata.n_obs} cells, {adata.n_vars} genes')
+    sc.pp.pca(adata, n_comps=n_comps, random_state=0)  # uses the highly variable genes
+    sc.pp.neighbors(adata, n_pcs=n_comps, random_state=0)
+    sc.tl.umap(adata, random_state=0)
+    sc.tl.tsne(adata, n_pcs=n_comps, random_state=0)
+    # higher resolution (1.0, 1.5) = more clusters; lower resolution (0.2) = fewer clusters
+    sc.tl.leiden(adata, resolution=resolution, flavor='igraph', n_iterations=2,
+                 directed=False, random_state=0)
+    print(f"[INFO] Clustering done: {adata.obs['leiden'].nunique()} Leiden clusters")
     adata.write_h5ad(output_h5ad)
-    print(f"[INFO] Saved clustered AnnData to {output_h5ad}")
-
-
-
-
+    print(f'[INFO] Saved clustered AnnData to {output_h5ad}')
 
 
 if __name__ == '__main__':
     BASE = os.path.join(os.path.dirname(__file__), '..', 'data')
-    IN_FILE = os.path.join(BASE, 'qc_normalized.h5ad')
-    OUT_FILE = os.path.join(BASE, 'umap_clusters.h5ad')
-    cluster_data(IN_FILE, OUT_FILE)
-
+    cluster_data(os.path.join(BASE, 'qc_normalized.h5ad'), os.path.join(BASE, 'umap_clusters.h5ad'))
